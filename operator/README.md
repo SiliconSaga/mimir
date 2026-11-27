@@ -82,6 +82,10 @@ Refusing is the only safe answer. Adopting would hand one tenant another's data;
 
 The ownership check runs **before any mutation**, and the order is load-bearing: an earlier version set the role password first and only then discovered the database was not ours, which broke a working tenant on the way to reporting the conflict.
 
+**On MySQL the marker cannot live in the tenant's database.** `GRANT ALL ON <db>.*` reaches every table there, so a tenant could repoint its own record: `Ensure` would then refuse, and worse, `Drop` would return nil without deleting anything. The register lives in the operator's own `mimir_dataservice` schema instead, and any name the operator stores server-side is refused as a tenant name (`TestRefusesServerOwnedNames`). Claims on it are conditional upserts with a read-back, because MySQL reports zero affected rows both when an update was rejected and when it wrote an identical value.
+
+The derivation rule generalises: any consolidation breaks identity that topology used to scope, not just Postgres. Falling back to `metadata.name` alone once made two DataServices named `app` in different namespaces share one physical database.
+
 ## Extensions
 
 `spec.extensions` is an **allowlist**, not free text. `CREATE EXTENSION` runs with administrative rights, and on a shared cluster that is a privilege boundary — several contrib extensions can read the filesystem or run code as the server user, reaching every other tenant.
@@ -93,6 +97,8 @@ Anything else is rejected with the list in the error. Adding to it is a delibera
 ## Deleting a DataService
 
 The finalizer drops the database, and is **held if the drop fails** — an unreachable cluster leaves the object deleting rather than releasing. Releasing automatically would orphan the tenant's data on the shared cluster, where it then blocks the next request for that name with a conflict nobody can explain.
+
+**An empty `status.provisionedDatabase` does not mean nothing was provisioned.** `Ensure` mutates the server in several steps and records the name only after they succeed, so a partial failure leaves real objects behind an empty status. Deletion falls back to the derived name, which is safe because `Drop` is owner-guarded. A completion marker written after the work doesn't record the work.
 
 To delete anyway, accepting the orphan:
 
@@ -161,7 +167,9 @@ Two ArgoCD Applications, both registered in `argocd/kustomization.yaml`:
 | `mimir-dataservice-operator` | `operator/config` | yes |
 | `mimir-shared-clusters` | `shared` | **no** |
 
-They are split so that pruning the operator can never reach a database. Under `prune: true`, deleting or renaming a file in `shared/` would delete a running cluster — and after consolidation that is not one app's data, it is every tenant's. `selfHeal` stays on for both, since correcting drift on an existing cluster is safe.
+They are split so that pruning the operator can never reach a database. Under `prune: true`, deleting or renaming a file in `shared/` would delete a running cluster — and after consolidation that is not one app's data, it is every tenant's. `selfHeal` stays on for both, since correcting drift on an existing cluster is safe. The cost: anything an overlay stops rendering stays live until you prune it by hand.
+
+The operator reads Secrets uncached (`Client.Cache.DisableFor`), which is what lets its ClusterRole drop `list`/`watch` on Secrets. Re-enabling the cache needs that RBAC back.
 
 ## Developing
 
@@ -178,6 +186,16 @@ controller-gen rbac:roleName=mimir-dataservice paths=./internal/controller/... o
 Written against controller-runtime directly rather than scaffolded with the kubebuilder CLI, which is awkward on Windows. The layout is the same one kubebuilder produces; `controller-gen` does the generation and works fine.
 
 Generated output is **committed**, because ArgoCD applies `config/` directly and has no generation step. CI regenerates and diffs, so a hand-edited CRD that no longer matches the Go types fails the build rather than reaching the cluster.
+
+**Build connection config structurally.** Use `url.UserPassword` or the driver's config struct (`mysql.NewConfig()`), never string concatenation: `url.QueryEscape` on URI userinfo turns a space into `+`, and pgx reports a colon in a raw password as an "invalid port".
+
+**Integration suites** (`internal/engine/*_integration_test.go`):
+
+- Reach the clusters through temporary NodePort Services, not `kubectl port-forward`. socat tears the whole forward down when any single stream resets, and per-connection suites trigger that.
+- Tests written against bare `postgres:15` encode assumptions Percona breaks (the pgbouncer schema arrives from `template1`), so they detect which server they're on.
+- Before trusting a counter-based assertion, prove the counter can move. `performance_schema` `statement/sql/*` counters miss prepared statements, which land under `com/Prepare`/`com/Execute`, so `statement/sql/insert: 0` is vacuous. `TestMySQLDDLBudgetCountersAreLive` is the control.
+
+GitHub Actions `permissions:` accepts no `${{ }}` expressions; one fails the workflow silently with zero jobs.
 
 ## Building and releasing
 

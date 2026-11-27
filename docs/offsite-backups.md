@@ -83,6 +83,12 @@ done
 Allow a couple of minutes for the binding to reach the metadata server — the
 pods pick it up without a restart, but not instantly.
 
+### An unreachable repo fills pg_wal
+
+Postgres won't recycle a WAL segment until every configured repo accepts it, so a repo that is merely unreachable is unbounded `pg_wal` growth, not a degraded backup. A homelab cluster that inherited GKE's `repo2` (GCS via `metadata.google.internal`, which doesn't resolve off GKE) grew an 85MB database to 96.5GB of `pg_wal` in 33 days. Dropping the repo from the live spec drained it in two minutes.
+
+Two guards now: `repo2` is added only by `shared/overlays/gke`, and `archive-push-queue-max: 2GiB` bounds the queue (at the cost of a PITR gap; see the comments in `shared/postgres-cluster.yaml`). PVC-fill alerts can't catch this on local-path, where kubelet reports the node filesystem as the volume's capacity; alert on node free space with mimir-volume attribution instead.
+
 ### Bucket is separate from Velero's on purpose
 
 Different retention, different lifecycle, and a mistake in one cannot reach the
