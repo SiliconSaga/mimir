@@ -293,8 +293,16 @@ the "THE STATUS LIED" notes beside the schedule in `shared/mysql-cluster.yaml`.
     records a destination the Job never wrote to. Before the sync that changes
     `bucket` (the migration to per-cluster paths), confirm
     `kubectl get perconaxtradbclusterbackup -n mimir` shows nothing in a
-    non-terminal state (`Starting`, `Running`); the daily runs at 02:00 UTC, so
-    any other hour is clear. Start no on-demand `PerconaXtraDBClusterBackup`
-    either until the sync has applied, that is until
+    non-terminal state: `Starting`, `Running`, and `Suspended` too (a suspended
+    backup's Job resumes later and would write to the old path). The daily runs
+    at 02:00 UTC; the schedule lives in the same spec the sync changes, so it
+    cannot be suspended separately. Start the sync hours clear of 02:00 UTC,
+    and confirm it has applied before the next 02:00: that is when
     `kubectl get perconaxtradbcluster -n mimir mimir-mysql -o jsonpath='{.spec.backup.storages.gcs.s3.bucket}'`
-    shows the new path: the gate is the applied spec, not the clock.
+    shows the new path. Start no on-demand `PerconaXtraDBClusterBackup` either
+    until then: the gate is the applied spec, not the clock. The first backup
+    after the change, scheduled or on demand, proves the operator reconciled
+    the new spec: its `status.destination`
+    (`kubectl get perconaxtradbclusterbackup -n mimir <name> -o jsonpath='{.status.destination}'`)
+    must name the new path, and `gcloud storage ls` under that path must list
+    its folder, before anything relies on the new location.
