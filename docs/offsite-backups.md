@@ -66,7 +66,7 @@ If the stanza is absent for the new path, create it (on the repo host, or the
 instance pod, whichever has the repo2 config):
 
 ```bash
-pgbackrest stanza-create --stanza=db --repo=2
+pgbackrest stanza-create --stanza=db
 ```
 
 If `info` already shows the stanza, do nothing. Either way, watch the size of
